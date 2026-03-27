@@ -1,0 +1,152 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required, format: email)
+    //   - name: string (required)
+    //   - photoUrl: string (optional)
+    //   - role: string (required, enum: ['client', 'owner', 'admin'])
+    //   - createdAt: string (required, format: date-time)
+    //
+    // Collection: properties
+    // Document ID: {propertyId}
+    // Fields:
+    //   - ownerId: string (required)
+    //   - name: string (required, size < 100)
+    //   - description: string (required, size < 2000)
+    //   - city: string (required)
+    //   - propertyType: string (required, enum: ['chacara', 'terreno', 'escritorio'])
+    //   - transactionType: string (required, enum: ['venda', 'locacao'])
+    //   - price: number (required, > 0)
+    //   - priceType: string (required, enum: ['total', 'per_day', 'per_month'])
+    //   - capacity: number (optional, >= 0)
+    //   - area: number (optional, > 0)
+    //   - hasPool: bool (optional)
+    //   - hasGrill: bool (optional)
+    //   - hasLodging: bool (optional)
+    //   - videoUrl: string (optional)
+    //   - photos: list (optional, size < 10)
+    //   - status: string (required, enum: ['pending', 'approved', 'removed'])
+    //   - createdAt: timestamp (required)
+    //
+    // Collection: notifications
+    // Document ID: {notificationId}
+    // Fields:
+    //   - userId: string (required)
+    //   - message: string (required, size < 500)
+    //   - type: string (required)
+    //   - read: bool (required)
+    //   - createdAt: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "contato@nalferdigital.com.br" && request.auth.token.email_verified == true));
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['uid', 'email', 'name', 'photoUrl', 'role', 'createdAt']) &&
+             data.uid is string && data.uid == request.auth.uid &&
+             data.email is string && isValidEmail(data.email) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() < 1000)) &&
+             data.role in ['client', 'owner', 'admin'] &&
+             data.createdAt is string;
+    }
+
+    function isValidProperty(data) {
+      return hasOnlyAllowedFields(['ownerId', 'name', 'description', 'city', 'propertyType', 'transactionType', 'price', 'priceType', 'capacity', 'area', 'hasPool', 'hasGrill', 'hasLodging', 'videoUrl', 'photos', 'status', 'createdAt']) &&
+             data.ownerId is string && data.ownerId == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.description is string && data.description.size() < 2000 &&
+             data.city is string &&
+             data.propertyType in ['chacara', 'terreno', 'escritorio'] &&
+             data.transactionType in ['venda', 'locacao'] &&
+             data.price is number && data.price > 0 &&
+             data.priceType in ['total', 'per_day', 'per_month'] &&
+             (!('capacity' in data) || data.capacity is number || data.capacity == null) &&
+             (!('area' in data) || data.area is number || data.area == null) &&
+             (!('hasPool' in data) || data.hasPool is bool || data.hasPool == null) &&
+             (!('hasGrill' in data) || data.hasGrill is bool || data.hasGrill == null) &&
+             (!('hasLodging' in data) || data.hasLodging is bool || data.hasLodging == null) &&
+             (!('videoUrl' in data) || data.videoUrl is string || data.videoUrl == null) &&
+             (!('photos' in data) || data.photos is list || data.photos == null) &&
+             data.status in ['pending', 'approved', 'removed'] &&
+             data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return hasOnlyAllowedFields(['userId', 'message', 'type', 'read', 'createdAt']) &&
+             data.userId is string &&
+             data.message is string && data.message.size() < 500 &&
+             data.type is string &&
+             data.read is bool &&
+             data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == 'client' || isAdmin());
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && (request.resource.data.role == resource.data.role || isAdmin());
+    }
+
+    match /properties/{propertyId} {
+      allow read: if resource.data.status == 'approved' || isOwner(resource.data.ownerId) || isAdmin();
+      allow create: if isAuthenticated() && isValidProperty(request.resource.data) && request.resource.data.status == 'pending';
+      allow update: if isAuthenticated() && (
+        (isOwner(resource.data.ownerId) && isValidProperty(request.resource.data) && request.resource.data.status == resource.data.status) ||
+        isAdmin()
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isOwner(resource.data.userId);
+      allow create: if isAdmin(); // Only admin can send notifications for now
+      allow update: if isOwner(resource.data.userId) && 
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if isOwner(resource.data.userId);
+    }
+  }
+}

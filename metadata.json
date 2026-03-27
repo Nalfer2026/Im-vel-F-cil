@@ -1,0 +1,7 @@
+{
+  "name": "Imóvel Fácil",
+  "description": "Plataforma para aluguel de chácaras em Itupeva-SP, conectando proprietários e clientes para eventos e lazer.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}
